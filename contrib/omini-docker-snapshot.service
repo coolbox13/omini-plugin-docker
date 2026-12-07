@@ -4,15 +4,17 @@
 #   systemctl daemon-reload && systemctl enable --now omini-docker-snapshot.timer
 [Unit]
 Description=Write the Docker snapshot for Omini
+# After, not Requires: a Docker daemon stopped on purpose stays stopped; the
+# run then fails, which a failed-unit alert shows.
 After=docker.service
-Requires=docker.service
 
 [Service]
 Type=oneshot
-# Root reads the Docker socket; the file it writes is world-readable (0644)
-# and holds no secrets: container names, images, ports and networks.
+# Root reads the Docker socket. The file (0644) holds no secrets, but its
+# folder is root:omini-snap 0750: only root and the SSH user read it.
+Group=omini-snap
 StateDirectory=omini-snapshot
-StateDirectoryMode=0755
+StateDirectoryMode=0750
 ExecStart=/usr/local/bin/omini-docker-snapshot --write /var/lib/omini-snapshot/docker.json
 # Nothing else is needed: no network, no writes outside its folder.
 NoNewPrivileges=yes

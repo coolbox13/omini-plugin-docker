@@ -139,9 +139,9 @@ Root's timer writes the snapshot every 5 minutes; Omini's key can do nothing but
    cat /var/lib/omini-snapshot/docker.json | head -c 200   # check it
    ```
 
-   The service runs as root (to read the Docker socket) with no network and nothing writable but `/var/lib/omini-snapshot`; the file it writes (atomically, mode 0644) holds no secrets.
+   The service runs as root (to read the Docker socket) with no network and nothing writable but `/var/lib/omini-snapshot`; the file it writes (atomically, mode 0644) holds no secrets, and its folder is `root:omini-snap` 0750, so only root and the SSH user read it. Create the user (step 2) before starting the timer.
 
-2. A user for Omini, without a password: `useradd --system --create-home --shell /bin/sh omini-snap` (a shell is needed to run the forced command; the key's options forbid everything else).
+2. A user for Omini, without a password: `useradd --system --create-home --shell /bin/sh omini-snap` (a shell is needed to run the forced command; the key's options forbid everything else). Make its `~/.ssh` and `authorized_keys` owned by root (`root:omini-snap`, 0750 and 0640), so the user cannot change its own key line.
 
 3. On Omini's side, a key for this host alone: `ssh-keygen -t ed25519 -N '' -C omini@home -f omini-vps1`.
 
@@ -149,6 +149,16 @@ Root's timer writes the snapshot every 5 minutes; Omini's key can do nothing but
 
    ```
    restrict,from="10.99.0.2",command="cat /var/lib/omini-snapshot/docker.json" ssh-ed25519 AAAA… omini@home
+   ```
+
+   For a second lock, also force the command in `sshd_config`:
+
+   ```
+   Match User omini-snap
+       ForceCommand /bin/cat /var/lib/omini-snapshot/docker.json
+       AllowTcpForwarding no
+       X11Forwarding no
+       PermitTTY no
    ```
 
    `restrict` turns off port, agent and X11 forwarding and terminals; `from=` accepts the key only from the address Omini connects from (as the host sees it: through a tunnel, the home router's tunnel address, or Omini's when the tunnel is routed); `command=` makes any command Omini sends run that `cat` instead (Omini's **Remote command** is then ignored).
