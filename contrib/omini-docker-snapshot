@@ -72,6 +72,18 @@ INFO_KEYS = (
     "MemTotal",
 )
 SWARM_KEYS = ("LocalNodeState", "ControlAvailable", "NodeID")
+NETWORK_KEYS = (
+    "Id",
+    "Name",
+    "Driver",
+    "Scope",
+    "Internal",
+    "Attachable",
+    "Ingress",
+    "EnableIPv6",
+    "Created",
+)
+NETWORK_OPTIONS = ("com.docker.network.bridge.name", "parent")
 
 
 class UnixConnection(http.client.HTTPConnection):
@@ -110,13 +122,31 @@ def container(row):
         else {}
     )
     host = row.get("HostConfig")
-    if isinstance(host, dict):
-        out["HostConfig"] = {k: host[k] for k in ("NetworkMode",) if k in host}
+    out["HostConfig"] = (
+        {k: host[k] for k in ("NetworkMode",) if k in host} if isinstance(host, dict) else {}
+    )
     return out
 
 
 def network(row):
-    return {k: v for k, v in row.items() if k != "Labels"}
+    """Only what Omini reads: an allowlist, so a field Docker adds later never
+    leaves the host unseen. Labels are dropped; options keep the bridge name
+    and a macvlan's parent; IPAM keeps the subnets and gateways."""
+    out = {k: row[k] for k in NETWORK_KEYS if k in row}
+    opts = row.get("Options")
+    out["Options"] = (
+        {k: str(opts[k]) for k in NETWORK_OPTIONS if k in opts} if isinstance(opts, dict) else {}
+    )
+    ipam = row.get("IPAM")
+    configs = ipam.get("Config") if isinstance(ipam, dict) else None
+    out["IPAM"] = {
+        "Config": [
+            {k: c[k] for k in ("Subnet", "Gateway") if k in c}
+            for c in (configs if isinstance(configs, list) else [])
+            if isinstance(c, dict)
+        ]
+    }
+    return out
 
 
 def info(body):

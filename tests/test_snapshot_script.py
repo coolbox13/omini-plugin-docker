@@ -33,6 +33,9 @@ def answers():
     containers[0]["Command"] = "/entrypoint --password=hunter2"
     networks = read("networks.json")
     networks[0]["Labels"] = {"com.docker.compose.network": "back"}
+    networks[0]["Options"] = dict(networks[0].get("Options") or {}, **{"encryption.key": "s3cret"})
+    networks[0]["Peers"] = [{"Name": "node-b", "IP": "192.0.2.7"}]
+    containers[1]["HostConfig"] = "unexpected"
     info = read("info.json") | {"HttpProxy": "http://user:pw@proxy.acme.example:3128"}
     return {
         "/version": read("version.json"),
@@ -117,6 +120,10 @@ def test_keeps_only_what_omini_reads(docker_sock):
     assert all("Labels" not in n for n in body["networks"])
     assert any(n.get("Options") for n in body["networks"])  # parent, bridge name kept
     assert "HttpProxy" not in body["info"]
+    # networks: an allowlist, not a denylist
+    assert all("Peers" not in n for n in body["networks"])
+    assert all("encryption.key" not in n.get("Options", {}) for n in body["networks"])
+    assert body["containers"][1]["HostConfig"] == {}
     assert body["info"]["Name"] and body["info"]["NCPU"]
 
 
