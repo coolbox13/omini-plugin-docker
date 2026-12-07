@@ -28,13 +28,16 @@ from omini_sdk import optional as sdk_optional
 from omini_sdk.http import settings as http_settings
 
 from omini_docker import networks as nw
+from omini_docker import remote
 from omini_docker.client import (
     ENGINE,
     PORTAINER,
     SECTIONS,
+    SSH,
     Client,
     Forbidden,
     NotFound,
+    Reader,
     Unavailable,
 )
 
@@ -67,10 +70,16 @@ def wait_s(cfg: Config) -> float:
 
 def source_of(cfg: Config) -> str:
     value = cfg.str("source", ENGINE).strip().lower()
-    return PORTAINER if value.startswith("portainer") else ENGINE
+    if value.startswith("portainer"):
+        return PORTAINER
+    return SSH if value.startswith("ssh") else ENGINE
 
 
-def client_from(cfg: Config) -> Client:
+def client_from(cfg: Config, fresh: bool = False) -> Reader:
+    """What to read through: the API client, or (SSH) the host's snapshot,
+    the kept one or a fresh pull (``fresh``: the connection test)."""
+    if source_of(cfg) == SSH:
+        return remote.reader(cfg, wait_s(cfg), fresh=fresh)
     url, source, token = cfg.str("url"), source_of(cfg), cfg.str("token").strip()
     if not url.strip():
         raise PluginError("the address is required")
@@ -178,8 +187,8 @@ def environment_host(endpoint: dict[str, Any], portainer_host: str) -> str:
     return f"portainer-environment-{endpoint.get('Id')}"
 
 
-def environments(c: Client, cfg: Config) -> list[Environment]:
-    if c.source == ENGINE:
+def environments(c: Reader, cfg: Config) -> list[Environment]:
+    if c.source != PORTAINER:
         return [Environment(host=c.host)]
     try:
         rows = c.get("/endpoints")
@@ -517,7 +526,7 @@ def node_addresses(rows: Any) -> dict[str, str]:
     return out
 
 
-def read_swarm(c: Client, env: Environment, missing: list[str]) -> Swarm | None:
+def read_swarm(c: Reader, env: Environment, missing: list[str]) -> Swarm | None:
     """A manager's services (essential to the rest), their running tasks and
     the swarm's nodes (each optional: SERVICES=1, TASKS=1, NODES=1)."""
     services = optional(
@@ -636,7 +645,7 @@ def service_of(row: dict[str, Any]) -> str:
 # --- a host and its containers ---------------------------------------------------
 
 
-def read_containers(c: Client, env: Environment) -> list[dict[str, Any]]:
+def read_containers(c: Reader, env: Environment) -> list[dict[str, Any]]:
     """Every container, running or not (all=1). Essential: without it there is
     nothing to report."""
     try:
@@ -681,8 +690,18 @@ def network_devices(
     ]
 
 
+def reached_via(c: Reader, cfg: Config | None) -> list[Neighbor] | None:
+    """The host's link to the router it is reached through ("Reached via":
+    the router's end of a tunnel, e.g. its WireGuard address): Omini hangs
+    the host under that router, on the interface that holds the address."""
+    address = remote.via(cfg) if cfg is not None and c.source != PORTAINER else None
+    if address is None:
+        return None
+    return [Neighbor(local_port="tunnel", protocol="other", remote_ip=address)]
+
+
 def environment_devices(
-    c: Client, env: Environment, missing: list[str], cfg: Config | None = None
+    c: Reader, env: Environment, missing: list[str], cfg: Config | None = None
 ) -> list[Device]:
     info = optional("info", missing, lambda: c.get(env.prefix + "/info"), {}) or {}
     rows = read_containers(c, env)
@@ -721,6 +740,7 @@ def environment_devices(
         mem_total_bytes=counter(info.get("MemTotal")),
         ips=[address(env.address)] if address(env.address) else None,
         services=services or None,
+        neighbors=reached_via(c, cfg),
     )
     nets_drawn = network_devices(devices, nets, host, env) if draw else []
     return [host_device, *nets_drawn, *devices]
@@ -739,7 +759,7 @@ def collect(cfg: Config) -> list[Device]:
             try:
                 devices += environment_devices(c, env, missing, cfg)
             except PluginError:
-                if c.source == ENGINE or len(envs) == 1:
+                if c.source != PORTAINER or len(envs) == 1:
                     raise
                 log.warning("could not read environment %s", env.name or env.host)
             except Exception:  # one environment failing never breaks the others
@@ -761,7 +781,7 @@ def reachable(device: Device) -> bool:
     return bool(device.services)
 
 
-def portainer_version(c: Client) -> str | None:
+def portainer_version(c: Reader) -> str | None:
     for path in ("/system/status", "/status"):  # 2.18+, then older releases
         try:
             status = c.get(path)
@@ -772,11 +792,19 @@ def portainer_version(c: Client) -> str | None:
     return None
 
 
+def engine_label(c: Reader, version: dict[str, Any]) -> str:
+    label = f"Docker Engine {version.get('Version') or ''}".strip()
+    taken = getattr(c, "taken_at", None)
+    if c.source == SSH and taken is not None:
+        label += f" over SSH ({c.base}, snapshot taken {remote.stamp(taken.timestamp())})"
+    return label
+
+
 def test(cfg: Config) -> str:
-    c = client_from(cfg)
+    c = client_from(cfg, fresh=True)
     try:
         missing: list[str] = []
-        if c.source == ENGINE:
+        if c.source != PORTAINER:
             try:
                 version = c.get("/version")
             except Unavailable as e:
@@ -787,7 +815,7 @@ def test(cfg: Config) -> str:
                 raise PluginError(f"{c.base} does not look like a Docker API (no version)") from e
             if not isinstance(version, dict) or not version.get("ApiVersion"):
                 raise PluginError(f"{c.base} does not look like a Docker API (no version)")
-            label = f"Docker Engine {version.get('Version') or ''}".strip()
+            label = engine_label(c, version)
         else:
             label = f"Portainer {portainer_version(c) or ''}".strip()
         envs = environments(c, cfg)

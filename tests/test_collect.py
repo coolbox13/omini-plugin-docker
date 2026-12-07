@@ -319,15 +319,23 @@ def test_manifest_groups_the_advanced_fields():
     manifest = (Path(__file__).parent.parent / "plugin.yaml").read_text()
     assert "\nchanges:" not in manifest and "\nbackup:" not in manifest  # read-only
     fields = manifest.split("\nfields:", 1)[1].split("\n  - key: ")[1:]
-    groups = {f.split("\n", 1)[0]: "group: Advanced" in f for f in fields}
+
+    def group(f):
+        return next((ln.split(": ", 1)[1] for ln in f.splitlines() if "group: " in ln), None)
+
+    groups = {f.split("\n", 1)[0]: group(f) for f in fields}
+    ssh = ("ssh_host", "ssh_port", "ssh_user", "ssh_key", "ssh_host_key", "ssh_command")
     assert groups == {
-        "source": False,
-        "url": False,
-        "token": False,
-        "environment": False,
-        "networks": False,
-        "verify_tls": True,
-        "timeout_s": True,
+        "source": None,
+        "url": None,
+        "token": None,
+        "environment": None,
+        "reached_via": None,
+        "networks": None,
+        **dict.fromkeys(ssh, "SSH"),
+        "refresh_min": "SSH",
+        "verify_tls": "Advanced",
+        "timeout_s": "Advanced",
     }
 
 

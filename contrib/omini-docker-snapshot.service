@@ -1,0 +1,27 @@
+# Writes the Docker snapshot Omini reads over SSH (hardened setup).
+# Install: /usr/local/bin/omini-docker-snapshot, this file and
+# omini-docker-snapshot.timer in /etc/systemd/system, then
+#   systemctl daemon-reload && systemctl enable --now omini-docker-snapshot.timer
+[Unit]
+Description=Write the Docker snapshot for Omini
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# Root reads the Docker socket; the file it writes is world-readable (0644)
+# and holds no secrets: container names, images, ports and networks.
+StateDirectory=omini-snapshot
+StateDirectoryMode=0755
+ExecStart=/usr/local/bin/omini-docker-snapshot --write /var/lib/omini-snapshot/docker.json
+# Nothing else is needed: no network, no writes outside its folder.
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/omini-snapshot
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX

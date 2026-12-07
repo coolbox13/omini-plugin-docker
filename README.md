@@ -1,8 +1,8 @@
 # omini-plugin-docker
 
-[Omini](https://github.com/riccardoalv/omini) plugin for **Docker**: one host through the **Docker Engine API** over TCP (ideally behind a read-only socket proxy), or every Docker environment of a **Portainer** server through its API with an access token. Each running container that can be reached on its own, and each Swarm service that publishes ports, is reported **under the host that runs it**, with what it runs and publishes, so that Omini shows a self-hosted app as **one node: the app its network scan found on that port** (Jellyfin, with its icon and its link), carrying the container or service behind it. Each Docker **network** that has running containers is drawn under its host (driver, subnets, internal or not), with **every running container linked to the networks it is on**: a container on two networks is one node with two links, and one left outside its stack's network shows it. Stopped containers are listed as the host's services.
+[Omini](https://github.com/riccardoalv/omini) plugin for **Docker**: one host through the **Docker Engine API** over TCP (ideally behind a read-only socket proxy), every Docker environment of a **Portainer** server through its API with an access token, or a host on another site (a VPS) with no Docker API open at all, from a **snapshot read over SSH**. Each running container that can be reached on its own, and each Swarm service that publishes ports, is reported **under the host that runs it**, with what it runs and publishes, so that Omini shows a self-hosted app as **one node: the app its network scan found on that port** (Jellyfin, with its icon and its link), carrying the container or service behind it. Each Docker **network** that has running containers is drawn under its host (driver, subnets, internal or not), with **every running container linked to the networks it is on**: a container on two networks is one node with two links, and one left outside its stack's network shows it. Stopped containers are listed as the host's services.
 
-It reads with `GET` requests only, and never starts, stops, pulls or inspects anything inside a container.
+It reads with `GET` requests only, and never starts, stops, pulls or inspects anything inside a container. Over SSH it runs one command (or reads one file), and nothing else.
 
 Needs **Omini 1.7 or later** (it uses the HTTP client, optional reads and errors of the plugin SDK that ships with it). With **Omini 1.9 or later**, each container and Swarm service is shown as the app the network scan found on its port (with its icon and web link) and Swarm services are read; on 1.7 and 1.8 containers are listed as before. Container networks need an Omini whose SDK has `Device.virtual_network` and `Neighbor.remote_key`; with an older one, containers without an address of their own or published ports stay the host's services.
 
@@ -113,17 +113,89 @@ A Docker API over TLS (`https://host:2376`) works when it does not ask for a cli
 
 Docker environments (local socket, Portainer agent, Edge agent) are read; Kubernetes and Azure ACI environments and environments Portainer reports down are skipped. An environment reached on a local socket (`unix://`) is the host Portainer runs on; one behind an agent (`tcp://192.168.1.60:9001`) is that agent's address; an Edge agent without an address is keyed by its environment ID (`docker:portainer-environment-<id>`) and named after the environment. One environment failing never fails the others.
 
+## SSH: a snapshot from a remote host
+
+For a Docker host Omini cannot reach on a Docker API: a VPS reached through a WireGuard tunnel, say. The host runs [`contrib/omini-docker-snapshot`](contrib/omini-docker-snapshot) (Python 3 standard library only), which reads the local Docker socket and prints one JSON object:
+
+```json
+{"snapshot": 1, "taken_at": "2026-12-07T10:00:00Z", "version": {…}, "info": {…},
+ "containers": […], "networks": […]}
+```
+
+These are the Engine API's answers to `GET /version`, `/info`, `/containers/json?all=1` and `/networks`, so the plugin reads them exactly as it reads the API: the same devices, keys and links. The script leaves out what Omini does not read: container labels other than `com.docker.compose.project`, `com.docker.stack.namespace`, `com.docker.swarm.service.name` and `com.docker.swarm.task.name`, the containers' commands and mounts (a command line may hold a password), network labels (their options stay: `parent`, the bridge's name), and everything in `/info` but the host's name, system, CPUs, memory and Swarm role (`/info` holds proxy settings, which may hold credentials). It never inspects a container, reads logs or lists images.
+
+Omini connects with a fresh SSH connection per pull, closed afterwards, authenticating with the **private key in the form only** (no password, no keyboard-interactive, no SSH agent, no forwarding of any kind, no terminal), and only to a host whose key is the **pinned host key** (no trust on first use: a host with another key is refused). Between pulls (every **Refresh interval**, 15 minutes by default) the last snapshot is reused from the integration's state folder, so a round every minute does not connect every minute.
+
+### Hardened setup (recommended): a timer writes the file, the key can only read it
+
+Root's timer writes the snapshot every 5 minutes; Omini's key can do nothing but read that file.
+
+1. On the host, install the script and the units:
+
+   ```bash
+   install -m 0755 contrib/omini-docker-snapshot /usr/local/bin/
+   install -m 0644 contrib/omini-docker-snapshot.service contrib/omini-docker-snapshot.timer /etc/systemd/system/
+   systemctl daemon-reload && systemctl enable --now omini-docker-snapshot.timer
+   cat /var/lib/omini-snapshot/docker.json | head -c 200   # check it
+   ```
+
+   The service runs as root (to read the Docker socket) with no network and nothing writable but `/var/lib/omini-snapshot`; the file it writes (atomically, mode 0644) holds no secrets.
+
+2. A user for Omini, without a password: `useradd --system --create-home --shell /bin/sh omini-snap` (a shell is needed to run the forced command; the key's options forbid everything else).
+
+3. On Omini's side, a key for this host alone: `ssh-keygen -t ed25519 -N '' -C omini@home -f omini-vps1`.
+
+4. In `~omini-snap/.ssh/authorized_keys` on the host, the public key with the command forced and everything else off:
+
+   ```
+   restrict,from="10.99.0.2",command="cat /var/lib/omini-snapshot/docker.json" ssh-ed25519 AAAA… omini@home
+   ```
+
+   `restrict` turns off port, agent and X11 forwarding and terminals; `from=` accepts the key only from the address Omini connects from (as the host sees it: through a tunnel, the home router's tunnel address, or Omini's when the tunnel is routed); `command=` makes any command Omini sends run that `cat` instead (Omini's **Remote command** is then ignored).
+
+5. The host key to pin: on the host, `cat /etc/ssh/ssh_host_ed25519_key.pub` (`ssh-ed25519 AAAA… root@vps1`); or, from a machine you trust on the path, `ssh-keyscan -t ed25519 10.99.0.1`. ECDSA and RSA host keys work too; pin the type the host offers.
+
+6. In Omini: **Read through** SSH; **SSH host** the address Omini dials (`10.99.0.1`); **SSH user** `omini-snap`; **SSH private key** the content of `omini-vps1`; **Pinned host key** the line from step 5; optionally **Reached via** (below). **Test connection** pulls once and tells when the snapshot was taken.
+
+### Simple setup: the user runs the script live
+
+Without a timer, the SSH user runs the script itself, so it needs read access to the Docker socket (the `docker` group, which on most hosts is as good as root: prefer the hardened setup). Install the script as in step 1 (without the units), add the user to the `docker` group, and use `authorized_keys` with the command forced to the script:
+
+```
+restrict,from="10.99.0.2",command="/usr/local/bin/omini-docker-snapshot" ssh-ed25519 AAAA… omini@home
+```
+
+Without `command=`, Omini runs its **Remote command** (`omini-docker-snapshot`, found on the user's `PATH`).
+
+### Reached via: where the host hangs on the map
+
+A VPS is not on any network Omini scans: without more, its node floats apart. Set **Reached via** to the address of your router's end of the tunnel it is reached through (the router's WireGuard address, `10.99.0.2` on `wg-vps1`): the host declares a link to that address (`{"local_port": "tunnel", "protocol": "other", "remote_ip": "10.99.0.2"}`), and Omini hangs it under the router that reports that address, on the interface holding it (on that interface with an Omini after 1.11.1; with 1.11.1 or older, under the router without the port). It works for **Docker Engine** too (an API reached through a tunnel); Portainer ignores it.
+
+The host is keyed `docker:<SSH host>` and reported at that address (`10.99.0.1`, its end of the tunnel), which nothing on the LAN shares; its containers and networks are keyed under it, so two VPSes with the same `bridge` (`172.17.0.0/16`) stay apart.
+
+### When the host stops answering
+
+A failed pull keeps the last snapshot and is tried again a third of the interval later (at least a minute: no reconnecting every round, which fail2ban would punish). After **3 failed pulls in a row** the integration fails with `10.99.0.1 is unreachable over SSH since 2026-12-07 10:00 UTC (3 failed pulls in a row; last: …)`; a snapshot taken more than **3 refresh intervals** ago (the timer stopped, or the host's clock is off) fails it too. Omini then shows the host offline with that message, as for any integration that fails; a pull that works again clears it. Pulls are capped at 20 MB and 90 seconds (connecting and logging in: 10 seconds); a snapshot that is not one (garbled JSON, another format, a value of the wrong type) is refused or the value dropped, never trusted.
+
 ## Form fields
 
 | Field | Example | Notes |
 |---|---|---|
-| Read through | `Docker Engine` | `Docker Engine` or `Portainer` |
-| Address | `http://192.168.1.50:2375` / `https://192.168.1.50:9443` | Without a scheme: `http://` and port 2375 for Docker Engine (2376 for `https://`), `https://` and port 9443 for Portainer. `tcp://host:2375` (as in `DOCKER_HOST`) is accepted. IPv6: `http://[fd00::50]:2375` |
+| Read through | `Docker Engine` | `Docker Engine`, `Portainer` or `SSH` |
+| Address | `http://192.168.1.50:2375` / `https://192.168.1.50:9443` | Docker Engine and Portainer. Without a scheme: `http://` and port 2375 for Docker Engine (2376 for `https://`), `https://` and port 9443 for Portainer. `tcp://host:2375` (as in `DOCKER_HOST`) is accepted. IPv6: `http://[fd00::50]:2375` |
 | Portainer access token | `ptr_…` | Portainer only. Stored encrypted by Omini, never logged |
 | Portainer environment ID | `2` | Portainer only, optional: empty reads every Docker environment |
+| Reached via | `10.99.0.2` | Optional, Docker Engine and SSH: the address of your router's end of the tunnel the host is reached through; the host hangs under that router's interface |
+| SSH host (SSH) | `10.99.0.1` | The address (or name) Omini dials; the host is reported at it |
+| SSH port (SSH) | `22` | |
+| SSH user (SSH) | `omini-snap` | |
+| SSH private key (SSH) | `-----BEGIN OPENSSH PRIVATE KEY-----…` | Without a passphrase, pasted whole (a paste that lost its line breaks is fine). Stored encrypted by Omini, never logged |
+| Pinned host key (SSH) | `ssh-ed25519 AAAA…` | Required: a public key or a `known_hosts` line; `ssh-ed25519`, `ecdsa-sha2-nistp256/384/521` or `ssh-rsa` |
+| Remote command (SSH) | `omini-docker-snapshot` | Ignored when `authorized_keys` forces a command |
+| Refresh interval, minutes (SSH) | `15` | 1 to 1440 |
 | Show container networks | on | Draws the networks with running containers and links every running container to its networks; off, only containers reachable on their own are drawn |
 | Verify the TLS certificate (Advanced) | off | Portainer uses a self-signed certificate by default |
-| Timeout, seconds (Advanced) | `15` | How long to wait for each answer (5 to 120). A refused connection or a busy API (429, 503) is asked again, twice, with a pause; a read that timed out, once |
+| Timeout, seconds (Advanced) | `15` | How long to wait for each answer (5 to 120); over SSH, for the command's output after the 10 seconds of connecting. A refused connection or a busy API (429, 503) is asked again, twice, with a pause; a read that timed out, once |
 
 ## How it works
 
@@ -156,6 +228,8 @@ IPv6 is first-class: a container's global and ULA IPv6 addresses are reported ne
 - **Swarm services** are read from a manager only; a worker's tasks show up as the containers of the node they run on. Two managers added to Omini report each service twice; Omini shows each app once.
 - **Device.container** comes with the Omini release after 1.8.1: with an older one the plugin reads no Swarm services and reports as before.
 - **Client TLS certificates** for the Docker API are not supported.
+- **Over SSH, no Swarm services**: a snapshot has no `/services`, `/tasks` or `/nodes`, so a manager read over SSH shows its tasks as the containers of the host, as on a host without Swarm.
+- **Over SSH, the snapshot's age** is judged by its `taken_at` against Omini's clock: a host whose clock is off by more than 3 refresh intervals is reported unreachable.
 
 ### Not verified on hardware
 
