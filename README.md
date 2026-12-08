@@ -165,7 +165,7 @@ Root's timer writes the snapshot every 5 minutes; Omini's key can do nothing but
 
 5. The host key to pin: on the host, `cat /etc/ssh/ssh_host_ed25519_key.pub` (`ssh-ed25519 AAAA… root@vps1`); or, from a machine you trust on the path, `ssh-keyscan -t ed25519 10.99.0.1`. ECDSA and RSA host keys work too; pin the type the host offers.
 
-6. In Omini: **Read through** SSH; **SSH host** the address Omini dials (`10.99.0.1`); **SSH user** `omini-snap`; **SSH private key** the content of `omini-vps1`; **Pinned host key** the line from step 5; optionally **Reached via** (below). **Test connection** pulls once and tells when the snapshot was taken.
+6. In Omini: **Read through** SSH; **SSH host** the address Omini dials (`10.99.0.1`); **SSH user** `omini-snap`; **SSH private key** the content of `omini-vps1`; **Pinned host key** the line from step 5; optionally **Reached via** (below) and a **Host name** (`vps1`: a VPS often reports its provider's machine ID as its name). **Test connection** pulls once and tells when the snapshot was taken.
 
 ### Simple setup: the user runs the script live
 
@@ -196,6 +196,7 @@ A failed pull keeps the last snapshot and is tried again a third of the interval
 | Portainer access token | `ptr_…` | Portainer only. Stored encrypted by Omini, never logged |
 | Portainer environment ID | `2` | Portainer only, optional: empty reads every Docker environment |
 | Reached via | `10.99.0.2` | Optional, Docker Engine and SSH: the address of your router's end of the tunnel the host is reached through; the host hangs under that router's interface |
+| Host name | `vps1` | Optional, Docker Engine and SSH: the host's name on the map instead of Docker's; ignored for a host at `127.0.0.1` (Omini recognizes its own machine by Docker's name) |
 | SSH host (SSH) | `10.99.0.1` | The address (or name) Omini dials; the host is reported at it |
 | SSH port (SSH) | `22` | |
 | SSH user (SSH) | `omini-snap` | |

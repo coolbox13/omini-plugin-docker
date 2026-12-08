@@ -354,3 +354,14 @@ def test_a_key_pasted_without_line_breaks_is_put_back():
     assert "".join(lines[1:-1]) == body and all(len(x) <= 70 for x in lines[1:-1])
     with pytest.raises(PluginError, match="not an OpenSSH private key"):
         ssh.private_key_text("hunter2")
+
+
+def test_host_name_names_the_host(fake, clock, tmp_path):
+    devices = collect(ssh_cfg(tmp_path, ssh_host="10.99.0.1", host_name=" vps1 "))
+    host = devices[0]
+    assert host.name == "vps1"
+    assert host.key == "docker:10.99.0.1"  # the key stays the address: renaming moves nothing
+
+
+def test_without_host_name_the_host_keeps_dockers_name(fake, clock, tmp_path):
+    assert collect(ssh_cfg(tmp_path, host_name=""))[0].name == "docker1"

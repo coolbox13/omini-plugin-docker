@@ -62,6 +62,14 @@ fields:
       of the tunnel the host is reached through (e.g. 10.99.0.2, the router's
       WireGuard address). The host is drawn under that router, on the
       interface holding it, instead of floating. Docker Engine and SSH only.
+  - key: host_name
+    type: string
+    label: Host name
+    help: >-
+      Optional: the name the host gets on the map, e.g. vps1, instead of the
+      one Docker reports (a VPS is often called after its provider's machine
+      ID). Docker Engine and SSH only; ignored for a host at 127.0.0.1, which
+      Omini recognizes as its own machine by Docker's name.
   - key: networks
     type: bool
     label: Show container networks

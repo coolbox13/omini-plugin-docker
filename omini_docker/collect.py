@@ -700,6 +700,22 @@ def reached_via(c: Reader, cfg: Config | None) -> list[Neighbor] | None:
     return [Neighbor(local_port="tunnel", protocol="other", remote_ip=address)]
 
 
+def host_name(c: Reader, env: Environment, cfg: Config | None) -> str | None:
+    """The "Host name" the user gave, or None. Ignored for Portainer (one
+    integration, many hosts) and for a host at loopback: Omini merges that one
+    into its own machine by Docker's name, which is the machine's hostname."""
+    if cfg is None or c.source == PORTAINER or is_loopback(env.address):
+        return None
+    return cfg.str("host_name").strip() or None
+
+
+def is_loopback(value: str | None) -> bool:
+    try:
+        return value is not None and ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
 def environment_devices(
     c: Reader, env: Environment, missing: list[str], cfg: Config | None = None
 ) -> list[Device]:
@@ -707,7 +723,7 @@ def environment_devices(
     rows = read_containers(c, env)
     nets = networks(optional("networks", missing, lambda: c.get(env.prefix + "/networks"), []))
     draw = draw_networks(cfg, nets)
-    name = str(info.get("Name") or env.name or env.host)
+    name = host_name(c, env, cfg) or str(info.get("Name") or env.name or env.host)
     host = Host(key=f"docker:{env.host}", name=name, address=env.address)
     devices, services = [], []
     # A manager's services that publish ports are devices of their own (read

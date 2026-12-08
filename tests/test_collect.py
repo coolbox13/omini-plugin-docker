@@ -331,6 +331,7 @@ def test_manifest_groups_the_advanced_fields():
         "token": None,
         "environment": None,
         "reached_via": None,
+        "host_name": None,
         "networks": None,
         **dict.fromkeys(ssh, "SSH"),
         "refresh_min": "SSH",
@@ -414,3 +415,16 @@ def test_a_local_socket_proxy_is_reported_at_loopback(docker, cfg):
     cfg["url"] = "http://127.0.0.1:2375"
     host = collect(cfg)[0]
     assert (host.host, host.ips) == ("127.0.0.1", None)
+
+
+def test_host_name_names_an_engine_host(docker, cfg):
+    cfg["host_name"] = "server1"
+    assert collect(cfg)[0].name == "server1"
+
+
+def test_host_name_is_ignored_at_loopback(docker, cfg):
+    # Omini merges a host at 127.0.0.1 into its own machine by Docker's name
+    # (the machine's hostname): another name would split that machine in two.
+    cfg["url"] = "http://127.0.0.1:2375"
+    cfg["host_name"] = "server1"
+    assert collect(cfg)[0].name == "docker1"
